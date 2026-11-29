@@ -1437,3 +1437,149 @@ textarea {
   overflow-x: auto;
   white-space: pre-wrap;
 }
+
+
+/* =====================================================================
+   PART 5: STYLES FOR MAINTENANCE AND EXPENSES
+   ===================================================================== */
+
+/* A smaller version of the orange button */
+.btn-small {
+  padding: 7px 14px;
+  font-size: 13px;
+}
+
+/* ---------- Maintenance ---------- */
+.maintenance-card {
+  margin-bottom: 20px;
+}
+
+/* The reminder row of the Maintenance page also has two buttons on the right */
+.reminder-buttons {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-left: 6px;
+}
+
+/* A blue box with a short message above a form */
+.info-box {
+  max-width: 900px;
+  background-color: #eff6ff;
+  color: #1e40af;
+  border: 1px solid #bfdbfe;
+  border-radius: 10px;
+  padding: 12px 14px;
+  font-size: 14px;
+  margin-bottom: 18px;
+}
+
+/* ---------- Expenses ---------- */
+.chart-card {
+  margin-bottom: 20px;
+}
+
+/* One horizontal bar: the label and amount on top, the bar below */
+.hbar-row {
+  margin-bottom: 16px;
+}
+
+.hbar-row:last-child {
+  margin-bottom: 0;
+}
+
+.hbar-top {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13.5px;
+  margin-bottom: 6px;
+}
+
+.hbar-label {
+  color: #44506f;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.hbar-track {
+  height: 9px;
+  background-color: #eceff6;
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.hbar-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #ff8a3d, #ff7a2f);
+  border-radius: 999px;
+}
+
+/* ---------- Small screens ---------- */
+@media (max-width: 700px) {
+  /* On a phone the reminder row wraps, so the buttons go to the next line */
+  .reminder-with-buttons {
+    flex-wrap: wrap;
+  }
+
+  .reminder-buttons {
+    width: 100%;
+    margin-left: 54px;
+  }
+}
+
+
+/* =====================================================================
+   PART 6: STYLES FOR THE SETTINGS PAGE
+   ===================================================================== */
+
+.settings-card {
+  margin-bottom: 20px;
+}
+
+.settings-card .card-title {
+  margin-bottom: 16px;
+}
+
+.settings-text {
+  color: #44506f;
+  font-size: 14px;
+}
+
+/* The email box is greyed out because it cannot be edited */
+.form-group input:disabled {
+  background-color: #f0f2f8;
+  color: #8b94ad;
+  cursor: not-allowed;
+}
+
+/* Green message after a successful save (the red one is .auth-message) */
+.success-message {
+  background-color: #dcfce7;
+  color: #166534;
+  border: 1px solid #bbf7d0;
+  border-radius: 10px;
+  padding: 11px 14px;
+  font-size: 13.5px;
+  margin-top: 16px;
+}
+
+.settings-card .auth-message {
+  margin-top: 16px;
+  margin-bottom: 0;
+}
+
+/* Red button for dangerous actions */
+.btn-danger {
+  background-color: #dc2626;
+  border-color: #dc2626;
+}
+
+.btn-danger:hover {
+  background-color: #b91c1c;
+}
+
+.btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}

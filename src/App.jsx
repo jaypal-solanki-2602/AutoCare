@@ -148,8 +148,8 @@ function getReminders(vehicles) {
     .map((vehicle) => {
       const status = getServiceStatus(vehicle.nextServiceDate);
       return {
-        id: vehicle.id,
-        task: vehicle.nextServiceType,
+        id: vehicle.id, // every reminder belongs to one vehicle, so the vehicle id is its id
+        task: vehicle.nextServiceType || "Service",
         vehicle: getVehicleName(vehicle),
         dueDate: vehicle.nextServiceDate,
         group: status.group,
@@ -158,6 +158,35 @@ function getReminders(vehicles) {
       };
     })
     .sort((a, b) => a.dueDate.localeCompare(b.dueDate));
+}
+
+// ---------- Totals for the Expenses page ----------
+// Adds up the cost of the services, one total for every label.
+// getLabel tells which label a service belongs to (for example its service type).
+// Result: [{ label: "Full Service", amount: 11400 }, ...] with the biggest amount first.
+function groupTotals(services, getLabel) {
+  const totals = {};
+
+  services.forEach((service) => {
+    const label = getLabel(service);
+    totals[label] = (totals[label] || 0) + service.cost;
+  });
+
+  return Object.keys(totals)
+    .map((label) => ({ label: label, amount: totals[label] }))
+    .sort((a, b) => b.amount - a.amount);
+}
+
+// Is this date inside the chosen period? (used by the Expenses filter)
+function isInPeriod(dateString, period) {
+  if (period === "All") return true;
+
+  const daysAgo = -daysUntil(dateString); // for example 12 means "12 days ago"
+
+  if (period === "30days") return daysAgo <= 30;
+  if (period === "6months") return daysAgo <= 183;
+  if (period === "thisYear") return dateString.slice(0, 4) === String(new Date().getFullYear());
+  return true;
 }
 
 // ---------- Demo vehicles ----------
@@ -413,11 +442,16 @@ function App() {
   const [vehicles, setVehicles] = useState([]);
   const [allServices, setServices] = useState([]);
 
+  // When the user clicks "Mark Done" on the Maintenance page, we remember which
+  // vehicle and service it was, so the Add Service form can fill them in.
+  const [serviceDraft, setServiceDraft] = useState(null);
+
   // True while we check if the user is already signed in (for example after a page refresh)
   const [isLoading, setIsLoading] = useState(true);
 
   // ----- Which page is open after sign up -----
-  // One of: "dashboard", "vehicles", "addVehicle", "services", "addService", "maintenance", "expenses", "settings"
+  // One of: "dashboard", "vehicles", "addVehicle", "services", "addService",
+  //         "maintenance", "addReminder", "expenses", "settings"
   const [page, setPage] = useState("dashboard");
 
   const strength = getPasswordStrength(form.password);
@@ -563,6 +597,7 @@ function App() {
 
   // ----- Moving between pages -----
   function goTo(newPage) {
+    setServiceDraft(null);
     setPage(newPage);
     window.scrollTo(0, 0); // start every page from the top
   }
@@ -651,8 +686,13 @@ function App() {
       updatedVehicle.odometer = newService.odometer;
     }
     if (nextService.date) {
+      // A new next service date was given: it replaces the old reminder
       updatedVehicle.nextServiceDate = nextService.date;
       updatedVehicle.nextServiceType = nextService.type;
+    } else if (vehicle.nextServiceDate && vehicle.nextServiceType === newService.type) {
+      // The planned service is now done and no new date was given, so the reminder is removed
+      updatedVehicle.nextServiceDate = "";
+      updatedVehicle.nextServiceType = "";
     }
 
     const updateResult = await supabase
@@ -684,6 +724,92 @@ function App() {
     }
 
     setServices(allServices.filter((service) => service.id !== serviceId));
+  }
+
+  // ----- Reminder actions (Maintenance page) -----
+  // A reminder is the "next service" of a vehicle, so we update the vehicle row.
+
+  // Saves a reminder for a vehicle. If the vehicle already had one, it is replaced.
+  async function saveReminder(vehicleId, task, dueDate) {
+    const { error } = await supabase
+      .from("vehicles")
+      .update({ next_service_type: task, next_service_date: dueDate })
+      .eq("id", vehicleId);
+    if (error) {
+      alert("Could not save the reminder: " + error.message);
+      return;
+    }
+
+    setVehicles(
+      vehicles.map((vehicle) =>
+        vehicle.id === vehicleId
+          ? { ...vehicle, nextServiceType: task, nextServiceDate: dueDate }
+          : vehicle
+      )
+    );
+    goTo("maintenance");
+  }
+
+  async function removeReminder(vehicleId) {
+    const sure = window.confirm("Do you want to remove this reminder?");
+    if (!sure) return;
+
+    const { error } = await supabase
+      .from("vehicles")
+      .update({ next_service_type: null, next_service_date: null })
+      .eq("id", vehicleId);
+    if (error) {
+      alert("Could not remove the reminder: " + error.message);
+      return;
+    }
+
+    setVehicles(
+      vehicles.map((vehicle) =>
+        vehicle.id === vehicleId
+          ? { ...vehicle, nextServiceType: "", nextServiceDate: "" }
+          : vehicle
+      )
+    );
+  }
+
+  // ----- Settings actions -----
+  // These functions return a text: an error message, or "" when everything worked.
+  // The Settings page shows that text to the user.
+
+  async function saveProfile(name, phone) {
+    const { error } = await supabase.from("profiles").update({ name, phone }).eq("id", user.id);
+    if (error) return "Could not save the profile: " + error.message;
+
+    setUser({ ...user, name, phone });
+    return "";
+  }
+
+  async function changePassword(newPassword) {
+    // Supabase Auth saves the new password as a hash, same as at sign up
+    const { error } = await supabase.auth.updateUser({ password: newPassword });
+    return error ? error.message : "";
+  }
+
+  async function deleteAllData() {
+    const sure = window.confirm("This will delete ALL your vehicles and services. It cannot be undone. Continue?");
+    if (!sure) return;
+
+    // The services are deleted by the database together with their vehicles ("on delete cascade")
+    const { error } = await supabase.from("vehicles").delete().eq("user_id", user.id);
+    if (error) {
+      alert("Could not delete the data: " + error.message);
+      return;
+    }
+
+    setVehicles([]);
+    setServices([]);
+  }
+
+  // "Mark Done" opens the Add Service form with the vehicle and the service already selected
+  function markReminderDone(reminder) {
+    setServiceDraft({ vehicleId: reminder.id, type: reminder.task });
+    setPage("addService");
+    window.scrollTo(0, 0);
   }
 
   // ---------------------------------------------------------------
@@ -777,15 +903,45 @@ function App() {
           <AddService
             vehicles={vehicles}
             onSave={addService}
-            onCancel={() => goTo("services")}
+            // If we came from "Mark Done", the Cancel button goes back to Maintenance
+            onCancel={() => goTo(serviceDraft ? "maintenance" : "services")}
+            onAddVehicle={() => goTo("addVehicle")}
+            prefill={serviceDraft}
+          />
+        )}
+
+        {page === "maintenance" && (
+          <Maintenance
+            reminders={reminders}
+            onAddClick={() => goTo("addReminder")}
+            onMarkDone={markReminderDone}
+            onRemove={removeReminder}
+          />
+        )}
+
+        {page === "addReminder" && (
+          <AddReminder
+            vehicles={vehicles}
+            onSave={saveReminder}
+            onCancel={() => goTo("maintenance")}
             onAddVehicle={() => goTo("addVehicle")}
           />
         )}
 
-        {/* These pages are not built yet, so they show a simple message */}
-        {page === "maintenance" && <ComingSoon title="Maintenance" />}
-        {page === "expenses" && <ComingSoon title="Expenses" />}
-        {page === "settings" && <ComingSoon title="Settings" />}
+        {page === "expenses" && <Expenses vehicles={vehicles} services={services} />}
+
+        {page === "settings" && (
+          <Settings
+            user={user}
+            vehicleCount={vehicles.length}
+            serviceCount={services.length}
+            onSaveProfile={saveProfile}
+            onChangePassword={changePassword}
+            onLoadSample={loadSampleVehicles}
+            onDeleteAll={deleteAllData}
+            onSignOut={handleSignOut}
+          />
+        )}
       </Layout>
     );
   }
@@ -1083,6 +1239,7 @@ function Layout({ user, currentPage, alertCount, onNavigate, onSignOut, children
   let activePage = currentPage;
   if (currentPage === "addVehicle") activePage = "vehicles";
   if (currentPage === "addService") activePage = "services";
+  if (currentPage === "addReminder") activePage = "maintenance";
 
   // The menu item of the page you are on gets the extra class "active"
   function linkClass(pageName) {
@@ -1170,22 +1327,35 @@ function PageHeader({ title, subtitle, children }) {
   );
 }
 
-// A simple page for the menu items that are not built yet
-function ComingSoon({ title }) {
-  return (
-    <div>
-      <PageHeader title={title} subtitle="This page will be added next" />
-      <div className="card coming-soon">
-        <h3>{title} is coming soon</h3>
-        <p>We are still building this page. Please check back later.</p>
-      </div>
-    </div>
-  );
-}
-
 /* =====================================================================
    PART 3: DASHBOARD
    ===================================================================== */
+
+// The bar chart of the last 6 months. It is used on the Dashboard and on the Expenses page.
+// "data" looks like: [{ month: "Jun", amount: 5100 }, ...]
+function MonthlyChart({ data }) {
+  // The tallest bar is 100% high, the others are smaller in the same proportion
+  // (we use at least 1 so we never divide by zero when there are no expenses)
+  const biggestAmount = Math.max(1, ...data.map((item) => item.amount));
+
+  return (
+    <div className="bar-chart">
+      {data.map((item, index) => (
+        <div className="bar-col" key={item.month}>
+          <span className="bar-value">{formatMoney(item.amount)}</span>
+          <div className="bar-track">
+            {/* The last bar (current month) is darker */}
+            <div
+              className={index === data.length - 1 ? "bar bar-current" : "bar"}
+              style={{ height: `${(item.amount / biggestAmount) * 100}%` }}
+            ></div>
+          </div>
+          <span className="bar-label">{item.month}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
 
 // "user" comes from the sign-up form. Vehicles, reminders and services are all real data.
 function Dashboard({ user, vehicles, services, reminders, onNavigate, onLoadSample }) {
@@ -1200,9 +1370,6 @@ function Dashboard({ user, vehicles, services, reminders, onNavigate, onLoadSamp
   // The 4 newest services (newest date first)
   const recentServices = [...services].sort((a, b) => b.date.localeCompare(a.date)).slice(0, 4);
 
-  // The tallest bar is 100% high, the others are smaller in the same proportion
-  // (we use at least 1 so we never divide by zero when there are no expenses)
-  const biggestAmount = Math.max(1, ...monthlyExpenses.map((item) => item.amount));
 
   const firstName = user.name.split(" ")[0];
 
@@ -1283,21 +1450,7 @@ function Dashboard({ user, vehicles, services, reminders, onNavigate, onLoadSamp
             Monthly Expenses <span className="card-note">Last 6 months</span>
           </h3>
 
-          <div className="bar-chart">
-            {monthlyExpenses.map((item, index) => (
-              <div className="bar-col" key={item.month}>
-                <span className="bar-value">{formatMoney(item.amount)}</span>
-                <div className="bar-track">
-                  {/* The last bar (current month) is darker */}
-                  <div
-                    className={index === monthlyExpenses.length - 1 ? "bar bar-current" : "bar"}
-                    style={{ height: `${(item.amount / biggestAmount) * 100}%` }}
-                  ></div>
-                </div>
-                <span className="bar-label">{item.month}</span>
-              </div>
-            ))}
-          </div>
+          <MonthlyChart data={monthlyExpenses} />
         </div>
 
         <div className="card">
@@ -1775,12 +1928,13 @@ function ServiceHistory({ vehicles, services, onAddClick, onDelete }) {
    PART 7: ADD SERVICE (form page)
    ===================================================================== */
 
-function AddService({ vehicles, onSave, onCancel, onAddVehicle }) {
+// "prefill" is filled when the user came from "Mark Done" on the Maintenance page
+function AddService({ vehicles, onSave, onCancel, onAddVehicle, prefill }) {
   const today = toDateString(new Date());
 
   const [form, setForm] = useState({
-    vehicleId: vehicles.length > 0 ? vehicles[0].id : "",
-    type: SERVICE_TYPES[0],
+    vehicleId: prefill ? prefill.vehicleId : vehicles.length > 0 ? vehicles[0].id : "",
+    type: prefill && SERVICE_TYPES.includes(prefill.type) ? prefill.type : SERVICE_TYPES[0],
     date: today,
     cost: "",
     odometer: "",
@@ -1854,6 +2008,13 @@ function AddService({ vehicles, onSave, onCancel, onAddVehicle }) {
     <div>
       <PageHeader title="Add Service" subtitle="Record a service done on your vehicle" />
 
+      {prefill && (
+        <p className="info-box">
+          You are marking <b>{prefill.type}</b> of <b>{getVehicleNameById(vehicles, prefill.vehicleId)}</b> as
+          done. Add the cost and save. The old reminder will be removed.
+        </p>
+      )}
+
       <form className="card form-card" onSubmit={handleSubmit} noValidate>
         <div className="form-grid">
           <div className="form-group">
@@ -1915,7 +2076,10 @@ function AddService({ vehicles, onSave, onCancel, onAddVehicle }) {
           <div className="form-group">
             <label htmlFor="nextServiceDate">Next Service Date (optional)</label>
             <input id="nextServiceDate" name="nextServiceDate" type="date" value={form.nextServiceDate} onChange={handleChange} />
-            <span className="form-hint">If you set a date, the reminder of this vehicle is updated.</span>
+            <span className="form-hint">
+              A new date replaces the reminder of this vehicle. If you leave it empty, the reminder of this
+              same service is removed.
+            </span>
           </div>
         </div>
 
@@ -1928,6 +2092,517 @@ function AddService({ vehicles, onSave, onCancel, onAddVehicle }) {
           </button>
         </div>
       </form>
+    </div>
+  );
+}
+
+/* =====================================================================
+   PART 8: MAINTENANCE
+   ===================================================================== */
+
+// One row of a reminder with its two buttons
+function ReminderRow({ reminder, onMarkDone, onRemove }) {
+  return (
+    <div className="reminder reminder-with-buttons">
+      <span className={`reminder-icon reminder-icon-${reminder.group}`}>
+        <img src={reminder.group === "overdue" ? warningIcon : clock} alt="" />
+      </span>
+
+      <div className="reminder-text">
+        <b>{reminder.task}</b>
+        <span>
+          {reminder.vehicle} · due {formatDate(reminder.dueDate)}
+        </span>
+      </div>
+
+      <span className={`tag ${reminder.tagClass}`}>{reminder.label}</span>
+
+      <div className="reminder-buttons">
+        <button className="btn btn-small" onClick={() => onMarkDone(reminder)}>
+          Mark Done
+        </button>
+        <button className="btn-delete" onClick={() => onRemove(reminder.id)}>
+          Remove
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function Maintenance({ reminders, onAddClick, onMarkDone, onRemove }) {
+  // Split the reminders into three groups (they are already sorted by date)
+  const overdue = reminders.filter((reminder) => reminder.group === "overdue");
+  const thisWeek = reminders.filter((reminder) => reminder.group === "week");
+  const upcoming = reminders.filter((reminder) => reminder.group === "upcoming");
+
+  // The three boxes are almost the same, so we describe them in a small list and use map()
+  const groups = [
+    { title: "Overdue", list: overdue, emptyText: "Nothing is overdue. Great!" },
+    { title: "Due this week", list: thisWeek, emptyText: "Nothing is due in the next 7 days." },
+    { title: "Upcoming", list: upcoming, emptyText: "No upcoming reminders." },
+  ];
+
+  return (
+    <div>
+      <PageHeader title="Maintenance" subtitle="Never miss a service date">
+        <button className="btn" onClick={onAddClick}>
+          + Add Reminder
+        </button>
+      </PageHeader>
+
+      {groups.map((group) => (
+        <div className="card maintenance-card" key={group.title}>
+          <h3 className="card-title">
+            {group.title}
+            <span className="card-note">
+              {group.list.length} {group.list.length === 1 ? "task" : "tasks"}
+            </span>
+          </h3>
+
+          {group.list.length === 0 && <p className="empty-text">{group.emptyText}</p>}
+
+          {group.list.map((reminder) => (
+            <ReminderRow
+              key={reminder.id}
+              reminder={reminder}
+              onMarkDone={onMarkDone}
+              onRemove={onRemove}
+            />
+          ))}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/* =====================================================================
+   PART 9: ADD REMINDER (form page)
+   ===================================================================== */
+
+function AddReminder({ vehicles, onSave, onCancel, onAddVehicle }) {
+  const [form, setForm] = useState({
+    vehicleId: vehicles.length > 0 ? vehicles[0].id : "",
+    task: SERVICE_TYPES[0],
+    dueDate: "",
+  });
+  const [errors, setErrors] = useState({});
+
+  // A reminder belongs to a vehicle, so we ask the user to add one first
+  if (vehicles.length === 0) {
+    return (
+      <div>
+        <PageHeader title="Add Reminder" subtitle="Set the next service date of a vehicle" />
+        <div className="card coming-soon">
+          <h3>No vehicles yet</h3>
+          <p>Please add a vehicle first, then you can set reminders for it.</p>
+          <button className="btn" onClick={onAddVehicle}>
+            + Add Vehicle
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  // The vehicle that is selected right now (we use it to warn about an old reminder)
+  const selectedVehicle = vehicles.find((vehicle) => vehicle.id === form.vehicleId);
+
+  const handleChange = (e) => {
+    setForm({ ...form, [e.target.name]: e.target.value });
+    setErrors({ ...errors, [e.target.name]: "" });
+  };
+
+  const handleSubmit = (e) => {
+    e.preventDefault();
+
+    if (!form.dueDate) {
+      setErrors({ dueDate: "Please choose the due date." });
+      return;
+    }
+
+    onSave(form.vehicleId, form.task, form.dueDate);
+  };
+
+  return (
+    <div>
+      <PageHeader title="Add Reminder" subtitle="Set the next service date of a vehicle" />
+
+      <form className="card form-card" onSubmit={handleSubmit} noValidate>
+        <div className="form-grid">
+          <div className="form-group">
+            <label htmlFor="vehicleId">Vehicle</label>
+            <select id="vehicleId" name="vehicleId" value={form.vehicleId} onChange={handleChange}>
+              {vehicles.map((vehicle) => (
+                <option key={vehicle.id} value={vehicle.id}>
+                  {getVehicleName(vehicle)} ({vehicle.regNumber})
+                </option>
+              ))}
+            </select>
+            {/* A vehicle can have only one reminder, so we tell the user if one will be replaced */}
+            {selectedVehicle.nextServiceDate && (
+              <span className="form-hint">
+                This vehicle already has a reminder: {selectedVehicle.nextServiceType} on{" "}
+                {formatDate(selectedVehicle.nextServiceDate)}. Saving will replace it.
+              </span>
+            )}
+          </div>
+
+          <div className="form-group">
+            <label htmlFor="task">Service Type</label>
+            <select id="task" name="task" value={form.task} onChange={handleChange}>
+              {SERVICE_TYPES.map((type) => (
+                <option key={type} value={type}>
+                  {type}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="form-group">
+            <label htmlFor="dueDate">Due Date</label>
+            <input id="dueDate" name="dueDate" type="date" value={form.dueDate} onChange={handleChange} />
+            {errors.dueDate && <span className="form-error">{errors.dueDate}</span>}
+          </div>
+        </div>
+
+        <div className="form-actions">
+          <button type="submit" className="btn">
+            Save Reminder
+          </button>
+          <button type="button" className="btn btn-light" onClick={onCancel}>
+            Cancel
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+/* =====================================================================
+   PART 10: EXPENSES
+   ===================================================================== */
+
+// A list of horizontal bars. Used for "by service type" and "by vehicle".
+// "items" looks like: [{ label: "Full Service", amount: 11400 }, ...] (biggest first)
+function HorizontalBars({ items }) {
+  if (items.length === 0) {
+    return <p className="empty-text">No expenses to show.</p>;
+  }
+
+  // The first item is the biggest one, so its bar is 100% wide
+  const biggestAmount = items[0].amount;
+
+  return (
+    <div>
+      {items.map((item) => (
+        <div className="hbar-row" key={item.label}>
+          <div className="hbar-top">
+            <span className="hbar-label">{item.label}</span>
+            <b>{formatMoney(item.amount)}</b>
+          </div>
+          <div className="hbar-track">
+            <div className="hbar-fill" style={{ width: `${(item.amount / biggestAmount) * 100}%` }}></div>
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function Expenses({ vehicles, services }) {
+  // What the user chose in the two dropdowns
+  const [vehicleFilter, setVehicleFilter] = useState("All");
+  const [period, setPeriod] = useState("All");
+
+  // Keep only the services that match both dropdowns
+  const shownServices = services
+    .filter((service) => vehicleFilter === "All" || service.vehicleId === vehicleFilter)
+    .filter((service) => isInPeriod(service.date, period));
+
+  // ----- Numbers for the four cards -----
+  const totalSpent = shownServices.reduce((sum, service) => sum + service.cost, 0);
+  const average = shownServices.length > 0 ? Math.round(totalSpent / shownServices.length) : 0;
+  const highest = Math.max(0, ...shownServices.map((service) => service.cost));
+
+  // ----- Data for the charts -----
+  const monthlyExpenses = getMonthlyExpenses(shownServices);
+  const byType = groupTotals(shownServices, (service) => service.type);
+  const byVehicle = groupTotals(shownServices, (service) => getVehicleNameById(vehicles, service.vehicleId));
+
+  return (
+    <div>
+      <PageHeader title="Expenses" subtitle="See where your money goes" />
+
+      {/* Two dropdown filters */}
+      <div className="filters-row">
+        <select
+          className="filter-input filter-search"
+          value={vehicleFilter}
+          onChange={(e) => setVehicleFilter(e.target.value)}
+        >
+          <option value="All">All Vehicles</option>
+          {vehicles.map((vehicle) => (
+            <option key={vehicle.id} value={vehicle.id}>
+              {getVehicleName(vehicle)}
+            </option>
+          ))}
+        </select>
+
+        <select
+          className="filter-input filter-search"
+          value={period}
+          onChange={(e) => setPeriod(e.target.value)}
+        >
+          <option value="All">All time</option>
+          <option value="30days">Last 30 days</option>
+          <option value="6months">Last 6 months</option>
+          <option value="thisYear">This year</option>
+        </select>
+      </div>
+
+      {/* Four summary cards */}
+      <div className="stats-grid">
+        <div className="card stat-card">
+          <span className="stat-icon" style={{ background: "#dcfce7" }}>
+            <img src={exp} alt="" />
+          </span>
+          <div className="stat-text">
+            <b className="stat-value">{formatMoney(totalSpent)}</b>
+            <span className="stat-label">Total Spent</span>
+          </div>
+        </div>
+
+        <div className="card stat-card">
+          <span className="stat-icon" style={{ background: "#dbeafe" }}>
+            <img src={service} alt="" />
+          </span>
+          <div className="stat-text">
+            <b className="stat-value">{shownServices.length}</b>
+            <span className="stat-label">Services</span>
+          </div>
+        </div>
+
+        <div className="card stat-card">
+          <span className="stat-icon" style={{ background: "#ffedd5" }}>
+            <img src={clock} alt="" />
+          </span>
+          <div className="stat-text">
+            <b className="stat-value">{formatMoney(average)}</b>
+            <span className="stat-label">Average per Service</span>
+          </div>
+        </div>
+
+        <div className="card stat-card">
+          <span className="stat-icon" style={{ background: "#fee2e2" }}>
+            <img src={warningIcon} alt="" />
+          </span>
+          <div className="stat-text">
+            <b className="stat-value">{formatMoney(highest)}</b>
+            <span className="stat-label">Highest Service</span>
+          </div>
+        </div>
+      </div>
+
+      {/* Monthly chart */}
+      <div className="card chart-card">
+        <h3 className="card-title">
+          Monthly Expenses <span className="card-note">Last 6 months</span>
+        </h3>
+        <MonthlyChart data={monthlyExpenses} />
+      </div>
+
+      {/* Two more breakdowns side by side */}
+      <div className="two-col">
+        <div className="card">
+          <h3 className="card-title">Spending by Service Type</h3>
+          <HorizontalBars items={byType} />
+        </div>
+
+        <div className="card">
+          <h3 className="card-title">Spending by Vehicle</h3>
+          <HorizontalBars items={byVehicle} />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* =====================================================================
+   PART 11: SETTINGS
+   ===================================================================== */
+
+// Shows a green message after success, or a red message after an error.
+// "message" looks like: { type: "success", text: "Saved" }
+function FormMessage({ message }) {
+  if (!message.text) return null;
+  return <p className={message.type === "success" ? "success-message" : "auth-message"}>{message.text}</p>;
+}
+
+function Settings({ user, vehicleCount, serviceCount, onSaveProfile, onChangePassword, onLoadSample, onDeleteAll, onSignOut }) {
+  // ----- Profile form -----
+  const [profile, setProfile] = useState({ name: user.name, phone: user.phone || "" });
+  const [profileErrors, setProfileErrors] = useState({});
+  const [profileMessage, setProfileMessage] = useState({ type: "", text: "" });
+
+  // ----- Password form -----
+  const [passwords, setPasswords] = useState({ newPassword: "", confirmPassword: "" });
+  const [passwordErrors, setPasswordErrors] = useState({});
+  const [passwordMessage, setPasswordMessage] = useState({ type: "", text: "" });
+
+  const handleProfileChange = (e) => {
+    setProfile({ ...profile, [e.target.name]: e.target.value });
+    setProfileErrors({ ...profileErrors, [e.target.name]: "" });
+    setProfileMessage({ type: "", text: "" });
+  };
+
+  const handlePasswordChange = (e) => {
+    setPasswords({ ...passwords, [e.target.name]: e.target.value });
+    setPasswordErrors({ ...passwordErrors, [e.target.name]: "" });
+    setPasswordMessage({ type: "", text: "" });
+  };
+
+  const handleProfileSubmit = async (e) => {
+    e.preventDefault();
+
+    // ----- Check the fields -----
+    const newErrors = {};
+    if (!profile.name.trim()) {
+      newErrors.name = "Please enter your full name.";
+    }
+    if (profile.phone && !/^[0-9+\-\s]{10,15}$/.test(profile.phone)) {
+      newErrors.phone = "Please enter a valid phone number.";
+    }
+
+    setProfileErrors(newErrors);
+    if (Object.keys(newErrors).length > 0) return;
+
+    // ----- Save -----
+    const errorText = await onSaveProfile(profile.name.trim(), profile.phone.trim());
+    if (errorText) {
+      setProfileMessage({ type: "error", text: errorText });
+    } else {
+      setProfileMessage({ type: "success", text: "Your profile has been saved." });
+    }
+  };
+
+  const handlePasswordSubmit = async (e) => {
+    e.preventDefault();
+
+    const newErrors = {};
+    if (passwords.newPassword.length < 8) {
+      newErrors.newPassword = "Password must be at least 8 characters long.";
+    }
+    if (passwords.confirmPassword !== passwords.newPassword) {
+      newErrors.confirmPassword = "Passwords do not match.";
+    }
+
+    setPasswordErrors(newErrors);
+    if (Object.keys(newErrors).length > 0) return;
+
+    const errorText = await onChangePassword(passwords.newPassword);
+    if (errorText) {
+      setPasswordMessage({ type: "error", text: errorText });
+    } else {
+      setPasswordMessage({ type: "success", text: "Your password has been changed." });
+      setPasswords({ newPassword: "", confirmPassword: "" }); // clear the two boxes
+    }
+  };
+
+  return (
+    <div>
+      <PageHeader title="Settings" subtitle="Manage your profile, password and data" />
+
+      {/* ---------- Profile ---------- */}
+      <form className="card form-card settings-card" onSubmit={handleProfileSubmit} noValidate>
+        <h3 className="card-title">Profile</h3>
+
+        <div className="form-grid">
+          <div className="form-group">
+            <label htmlFor="name">Full Name</label>
+            <input id="name" name="name" type="text" value={profile.name} onChange={handleProfileChange} />
+            {profileErrors.name && <span className="form-error">{profileErrors.name}</span>}
+          </div>
+
+          <div className="form-group">
+            <label htmlFor="email">Email Address</label>
+            {/* The email is the login of the account, so it cannot be changed here */}
+            <input id="email" type="email" value={user.email} disabled />
+            <span className="form-hint">The email cannot be changed.</span>
+          </div>
+
+          <div className="form-group">
+            <label htmlFor="phone">Phone Number (optional)</label>
+            <input id="phone" name="phone" type="tel" placeholder="+91 98765 43210" value={profile.phone} onChange={handleProfileChange} />
+            {profileErrors.phone && <span className="form-error">{profileErrors.phone}</span>}
+          </div>
+        </div>
+
+        <FormMessage message={profileMessage} />
+
+        <div className="form-actions">
+          <button type="submit" className="btn">
+            Save Changes
+          </button>
+        </div>
+      </form>
+
+      {/* ---------- Password ---------- */}
+      <form className="card form-card settings-card" onSubmit={handlePasswordSubmit} noValidate>
+        <h3 className="card-title">Change Password</h3>
+
+        <div className="form-grid">
+          <div className="form-group">
+            <label htmlFor="newPassword">New Password</label>
+            <input id="newPassword" name="newPassword" type="password" placeholder="At least 8 characters" value={passwords.newPassword} onChange={handlePasswordChange} />
+            {passwordErrors.newPassword && <span className="form-error">{passwordErrors.newPassword}</span>}
+          </div>
+
+          <div className="form-group">
+            <label htmlFor="confirmPassword">Confirm New Password</label>
+            <input id="confirmPassword" name="confirmPassword" type="password" placeholder="Re-enter the new password" value={passwords.confirmPassword} onChange={handlePasswordChange} />
+            {passwordErrors.confirmPassword && <span className="form-error">{passwordErrors.confirmPassword}</span>}
+          </div>
+        </div>
+
+        <FormMessage message={passwordMessage} />
+
+        <div className="form-actions">
+          <button type="submit" className="btn">
+            Change Password
+          </button>
+        </div>
+      </form>
+
+      {/* ---------- Data ---------- */}
+      <div className="card form-card settings-card">
+        <h3 className="card-title">Your Data</h3>
+        <p className="settings-text">
+          You have <b>{vehicleCount}</b> {vehicleCount === 1 ? "vehicle" : "vehicles"} and <b>{serviceCount}</b>{" "}
+          {serviceCount === 1 ? "service" : "services"} saved in the database.
+        </p>
+
+        <div className="form-actions">
+          {/* The sample data can only be added to an empty account (a registration number must be unique) */}
+          {vehicleCount === 0 && (
+            <button className="btn btn-light" onClick={onLoadSample}>
+              Load sample data
+            </button>
+          )}
+          <button className="btn btn-danger" onClick={onDeleteAll} disabled={vehicleCount === 0}>
+            Delete all my data
+          </button>
+        </div>
+      </div>
+
+      {/* ---------- Sign out ---------- */}
+      <div className="card form-card settings-card">
+        <h3 className="card-title">Account</h3>
+        <p className="settings-text">Signed in as {user.email}</p>
+        <div className="form-actions">
+          <button className="btn btn-light" onClick={onSignOut}>
+            Sign out
+          </button>
+        </div>
+      </div>
     </div>
   );
 }
