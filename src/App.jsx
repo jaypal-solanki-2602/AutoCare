@@ -1887,7 +1887,8 @@ function ServiceHistory({ vehicles, services, onAddClick, onDelete }) {
 
         {visibleServices.length > 0 && (
           <div className="table-wrap">
-            <table className="table">
+            {/* "table-wide": this table has 7 columns, so on a phone it scrolls sideways inside the card */}
+            <table className="table table-wide">
               <thead>
                 <tr>
                   <th>Date</th>

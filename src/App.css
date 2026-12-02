@@ -1583,3 +1583,21 @@ textarea {
   opacity: 0.5;
   cursor: not-allowed;
 }
+
+
+/* ---------- Wide table (Service History) ---------- */
+/* The table keeps a readable width. On a small screen the card scrolls sideways instead of squeezing the columns. */
+.table-wide {
+  min-width: 760px;
+}
+
+.table-wide td,
+.table-wide th {
+  white-space: nowrap;
+}
+
+.table-wide td:nth-child(2),
+.table-wide td:nth-child(6) {
+  white-space: normal;
+  min-width: 150px;
+}
