@@ -504,7 +504,14 @@ function App() {
 
     setVehicles((vehicleResult.data || []).map(vehicleFromRow));
     setServices((serviceResult.data || []).map(serviceFromRow));
-    setUser({ id: profile.id, name: profile.name, email: profile.email, phone: profile.phone });
+    setUser({
+      id: profile.id,
+      name: profile.name,
+      email: profile.email,
+      phone: profile.phone,
+      // true unless the user switched the e-mail reminders off in Settings
+      emailReminders: profile.email_reminders !== false,
+    });
     setPage("dashboard");
   }
 
@@ -776,11 +783,14 @@ function App() {
   // These functions return a text: an error message, or "" when everything worked.
   // The Settings page shows that text to the user.
 
-  async function saveProfile(name, phone) {
-    const { error } = await supabase.from("profiles").update({ name, phone }).eq("id", user.id);
+  async function saveProfile(name, phone, emailReminders) {
+    const { error } = await supabase
+      .from("profiles")
+      .update({ name, phone, email_reminders: emailReminders })
+      .eq("id", user.id);
     if (error) return "Could not save the profile: " + error.message;
 
-    setUser({ ...user, name, phone });
+    setUser({ ...user, name, phone, emailReminders });
     return "";
   }
 
@@ -2440,7 +2450,11 @@ function FormMessage({ message }) {
 
 function Settings({ user, vehicleCount, serviceCount, onSaveProfile, onChangePassword, onLoadSample, onDeleteAll, onSignOut }) {
   // ----- Profile form -----
-  const [profile, setProfile] = useState({ name: user.name, phone: user.phone || "" });
+  const [profile, setProfile] = useState({
+    name: user.name,
+    phone: user.phone || "",
+    emailReminders: user.emailReminders !== false, // the on/off switch for e-mail reminders
+  });
   const [profileErrors, setProfileErrors] = useState({});
   const [profileMessage, setProfileMessage] = useState({ type: "", text: "" });
 
@@ -2477,7 +2491,7 @@ function Settings({ user, vehicleCount, serviceCount, onSaveProfile, onChangePas
     if (Object.keys(newErrors).length > 0) return;
 
     // ----- Save -----
-    const errorText = await onSaveProfile(profile.name.trim(), profile.phone.trim());
+    const errorText = await onSaveProfile(profile.name.trim(), profile.phone.trim(), profile.emailReminders);
     if (errorText) {
       setProfileMessage({ type: "error", text: errorText });
     } else {
@@ -2536,6 +2550,27 @@ function Settings({ user, vehicleCount, serviceCount, onSaveProfile, onChangePas
             {profileErrors.phone && <span className="form-error">{profileErrors.phone}</span>}
           </div>
         </div>
+
+        {/* On / off switch: the daily 8 AM reminder e-mails are only sent when this is on */}
+        <label className="switch-row" htmlFor="emailReminders">
+          <span className="switch-text">
+            <b>E-mail reminders</b>
+            <span className="form-hint">
+              Get an e-mail every morning for overdue, this-week and upcoming (next 30 days) services.
+            </span>
+          </span>
+          <input
+            id="emailReminders"
+            type="checkbox"
+            className="switch-input"
+            checked={profile.emailReminders}
+            onChange={(e) => {
+              setProfile({ ...profile, emailReminders: e.target.checked });
+              setProfileMessage({ type: "", text: "" });
+            }}
+          />
+          <span className="switch-ui"></span>
+        </label>
 
         <FormMessage message={profileMessage} />
 
